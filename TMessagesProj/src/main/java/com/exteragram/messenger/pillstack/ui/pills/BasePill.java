@@ -180,7 +180,7 @@ public abstract class BasePill extends FrameLayout {
     protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
         if (loadingDrawable != null) {
-            if (loadingDrawable.getAlpha() > 0 || !loadingDrawable.isDisappearing()) {
+            if (!loadingDrawable.isDisappeared()) {
                 View view = loadingTargetView != null ? loadingTargetView : this;
                 rectF.set(view.getLeft(), view.getTop(), view.getRight(), view.getBottom());
                 loadingDrawable.setBounds(rectF);
