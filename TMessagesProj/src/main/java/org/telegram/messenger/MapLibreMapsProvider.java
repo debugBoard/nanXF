@@ -418,6 +418,8 @@ public class MapLibreMapsProvider implements IMapsProvider {
 
         void onDestroy() {
             destroyed = true;
+            locationConsumer = null;
+            visualLocationEnabled = false;
             stopLocationIfIdle();
             currentStyle = null;
         }
