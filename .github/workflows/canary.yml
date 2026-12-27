@@ -1,163 +1,89 @@
+# Temporary: builds each fix branch alone, and all of them together as a release.
 name: Canary build
 
-on:
-  push:
-    branches:
-      - canary
-    paths-ignore:
-      - '**.md'
-      - '.github/**'
-      - '!.github/workflows/canary.yml'
-  workflow_dispatch:
-    inputs:
-      push_to_telegram:
-        description: 'Push built APKs to Telegram channel (default: false)'
-        type: boolean
-        required: false
-        default: false
-      telegram_caption:
-        description: 'Optional custom Telegram caption (HTML supported)'
-        type: string
-        required: false
-        default: ''
+on: workflow_dispatch
 
 permissions:
   contents: read
-  actions: read
-  models: read
 
 jobs:
   build:
-    name: Gradle Build
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: pill-redraw-loop, picks: fix/pill-redraw-loop, task: assembleStaging }
+          - { name: page-preview-rules-ttl, picks: fix/page-preview-rules-ttl, task: assembleStaging }
+          - { name: maplibre-location-leak, picks: fix/maplibre-location-leak, task: assembleStaging }
+          - { name: push-service-alarm, picks: fix/push-service-alarm, task: assembleStaging }
+          - { name: idle-choreographer, picks: fix/idle-choreographer, task: assembleStaging }
+          - name: all-five-release
+            picks: fix/pill-redraw-loop fix/page-preview-rules-ttl fix/maplibre-location-leak fix/push-service-alarm fix/idle-choreographer
+            task: assembleRelease
     env:
+      BASE: b9125e4946fd8348208b36fd9917f5a3b7e2e260
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_HARDLINK: "true"
       CCACHE_NOHASHDIR: "true"
-      CCACHE_MAXSIZE: "10G"
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          ref: b9125e4946fd8348208b36fd9917f5a3b7e2e260
           submodules: recursive
-      - name: Set up JDK
-        uses: actions/setup-java@v4
+          persist-credentials: false
+      - name: Apply the fix commits
+        env:
+          PICKS: ${{ matrix.picks }}
+        run: |
+          git config user.name build && git config user.email build@localhost
+          for b in $PICKS; do
+            git fetch --depth=2 origin "$b"
+            test "$(git rev-parse FETCH_HEAD^)" = "$BASE"
+            git cherry-pick FETCH_HEAD
+          done
+          git log --oneline -7
+          git diff --stat "$BASE" HEAD
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
-      - name: Set up Ccache
-        uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@v1.2
         with:
           max-size: 4G
-          append-timestamp: true
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+          save: false
+      - uses: android-actions/setup-android@v3
         with:
-          cache-disabled: true
-      - name: Set up Gradle cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.gradle
-          key: gradle-${{ hashFiles('**/*.gradle') }}
-      - name: Set up Android SDK Tools
-        uses: android-actions/setup-android@v3
-        with:
-          # ndk must match ndkVersion in the root build.gradle
           packages: "build-tools;36.0.0 ndk;27.2.12479018 platforms;android-36"
-      - name: Set up Python (Chaquopy bridge source build)
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11.9'
-      - name: Install Cython (Chaquopy bridge source build)
-        run: pip install Cython==3.0.11
-      - name: Configure Android SDK Path
+      - run: pip install Cython==3.0.11
+      - name: Prepare
         run: |
           echo "sdk.dir=${ANDROID_HOME}" >> local.properties
-      - name: Modify Gradle JVM Args
-        run: |
-          MEMORY_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-          MEMORY_GB=$((MEMORY_KB / 1024 / 1024))
-          echo "Detected memory size: ${MEMORY_GB}GB"
-          if [ $MEMORY_GB -ge 12 ]; then
-            sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
-            echo "org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
-          fi
-          cat gradle.properties
-      - name: Canary Build
+          sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
+          echo "org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC -Dfile.encoding=UTF-8" >> gradle.properties
+          rm TMessagesProj/release.keystore
+          keytool -genkeypair -keystore TMessagesProj/release.keystore -storepass testtest -keypass testtest -alias test -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
+      - name: Build
         env:
-          COMMIT_ID: ${{ github.sha }}
-          LOCAL_PROPERTIES: ${{ secrets.LOCAL_PROPERTIES }}
-          DEVICE_TESTS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[emulator]') }}
-          CHECK_RELEASE_SDK: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[sdk-release]') }}
+          KEYSTORE_PASS: testtest
+          ALIAS_NAME: test
+          ALIAS_PASS: testtest
+          TASK: ${{ matrix.task }}
         run: |
           export BUILD_TIMESTAMP=$(date +%s)
-          echo "::add-matcher::.github/android-errors.json"
-          extra=()
-          if [[ "$DEVICE_TESTS" == true ]]; then
-            install -Dm644 TMessagesProj_Modules/media/libraries/test_data/src/test/assets/media/mp4/sample_with_increasing_timestamps.mp4 TMessagesProj/src/androidTest/assets/viewer-1080p.mp4
-            install -Dm644 TMessagesProj_Modules/media/libraries/test_data/src/test/assets/media/mp4/sample.mp4 TMessagesProj/src/androidTest/assets/viewer-720p.mp4
-            extra+=(-PcanaryDeviceTests=true :TMessagesProj:assembleNormalStagingAndroidTest)
-          fi
-          if [[ "$CHECK_RELEASE_SDK" == true ]]; then
-            extra+=(:TMessagesProj:assembleRelease)
-          fi
-          ./gradlew :TMessagesProj:assembleStaging -PcanaryBranding=true --build-cache "${extra[@]}"
-      - name: Upload Normal APKs
+          ./gradlew ":TMessagesProj:$TASK" --console=plain
+          find TMessagesProj/build/outputs -name '*.apk' -size +1M -exec ls -l {} +
+          find TMessagesProj/build/outputs/mapping -name mapping.txt -exec ls -l {} +
+      - if: matrix.task == 'assembleRelease'
         uses: actions/upload-artifact@v4
         with:
-          name: normal-canary
-          path: TMessagesProj/build/outputs/apk/normal/staging/
+          name: all-five-release
+          path: |
+            TMessagesProj/build/outputs/apk/normal/release/*x86_64*.apk
+            TMessagesProj/build/outputs/apk/normal/release/*arm64*.apk
+            TMessagesProj/build/outputs/mapping/normalRelease/mapping.txt
+          retention-days: 7
           if-no-files-found: error
-      - name: Upload Plugin APKs
-        uses: actions/upload-artifact@v4
-        with:
-          name: plugin-canary
-          path: TMessagesProj/build/outputs/apk/plugin/staging/
-          if-no-files-found: error
-      - name: Run account-free regressions on a fresh Android 14 emulator
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[emulator]')
-        timeout-minutes: 25
-        run: bash Tools/scripts/canary-device-tests.sh
-      - name: Upload emulator test results
-        if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[emulator]')
-        uses: actions/upload-artifact@v4
-        with:
-          name: emulator-results
-          path: ${{ runner.temp }}/nagram-device-tests/*.txt
-          if-no-files-found: ignore
-
-  telegram:
-    name: Push to Telegram
-    needs: [build]
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.push_to_telegram == true) ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[push-tg]'))
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-      - name: Download APKs
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install upload dependencies
-        run: python -m pip install -r Tools/scripts/requirements.txt
-      - name: Send grouped APKs to Telegram
-        env:
-          TG_API_ID: ${{ secrets.TG_API_ID }}
-          TG_API_HASH: ${{ secrets.TG_API_HASH }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHANNEL_CANARY }}
-          BUILD_CHANNEL: Canary
-          COMMIT_ID: ${{ github.sha }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          TELEGRAM_CAPTION: ${{ inputs.telegram_caption }}
-          ARTIFACTS_DIR: artifacts
-        run: python Tools/scripts/upload.py
