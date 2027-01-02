@@ -170,6 +170,10 @@ public class MediaStreamingProvider extends ContentProvider {
                     if (read == C.RESULT_END_OF_INPUT) {
                         break;
                     }
+                    if (read <= 0) {
+                        // interrupted or closed: nothing was read, so do not count it or retry forever
+                        throw new IOException("read returned " + read);
+                    }
                     total += read;
                 }
                 openPosition = offset + total;
