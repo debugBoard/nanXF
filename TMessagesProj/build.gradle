@@ -264,7 +264,8 @@ android {
             multiDexEnabled = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             matchingFallbacks = ['release', 'staging', 'debug']
-            signingConfig = signingConfigs.release
+            // Forks without the keystore password still get an installable test build.
+            signingConfig = keystorePwd ? signingConfigs.release : signingConfigs.debug
         }
 
         release {
